@@ -19,9 +19,12 @@ import os
 import pathlib
 import platform
 import re
+import shutil
 import sys
 import threading
 import time
+import urllib.request
+import zipfile
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -38,7 +41,14 @@ try:
 except Exception:
     _CC_T2S = None
 
-DEFAULT_REPO_ID = os.environ.get("GLOSSTRACE_MODEL_ID", "GlossTrace/GlossTrace-V4.1-Champion-0.9B")
+DEFAULT_RELEASE_URL = os.environ.get(
+    "GLOSSTRACE_RELEASE_URL",
+    "https://github.com/qikasnowman/GlossTrace-OCR/releases/download/v1.0.0/GlossTrace-V4.1-Champion-0.9B.zip",
+)
+DEFAULT_REPO_ID = os.environ.get("GLOSSTRACE_MODEL_ID", "")
+DEFAULT_CACHE_DIR = pathlib.Path(
+    os.environ.get("GLOSSTRACE_CACHE_DIR", str(pathlib.Path.home() / ".cache" / "glosstrace"))
+)
 DEFAULT_MAX_EDGE = 1003520
 DEFAULT_MIN_EDGE = 112896
 
@@ -136,11 +146,57 @@ def normalize_ancient_image(src: Union[str, pathlib.Path, bytes, Image.Image]) -
     return im
 
 
+def _download_from_github_release(url: str = DEFAULT_RELEASE_URL, cache_root: pathlib.Path = DEFAULT_CACHE_DIR) -> pathlib.Path:
+    """Download and extract the official GlossTrace-V4.1-Champion-0.9B zip from GitHub Releases."""
+    target_dir = cache_root / "GlossTrace-V4.1-Champion-0.9B"
+    if (target_dir / "config.json").is_file() and (target_dir / "model.safetensors").is_file():
+        return target_dir
+
+    cache_root.mkdir(parents=True, exist_ok=True)
+    tmp_zip = cache_root / "GlossTrace-V4.1-Champion-0.9B.zip.part"
+    print(f"[GlossTrace] 正在从 GitHub Release 下载模型权重（~1.70 GiB）：\n  {url}", flush=True)
+    req = urllib.request.Request(url, headers={"User-Agent": "GlossTrace-OCR/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp, open(tmp_zip, "wb") as f:
+            total = int(resp.headers.get("Content-Length", "0") or "0")
+            done = 0
+            last_pct = -1
+            while True:
+                chunk = resp.read(1024 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+                done += len(chunk)
+                if total > 0:
+                    pct = int(done * 100 / total)
+                    if pct >= last_pct + 5 or pct == 100:
+                        print(f"[GlossTrace] 下载进度：{pct}% ({done / (1024**2):.0f}/{total / (1024**2):.0f} MB)", flush=True)
+                        last_pct = pct
+    except Exception as exc:
+        tmp_zip.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"从 GitHub Release 下载模型失败：{exc}\n"
+            f"请手动下载 {url} 并解压至 {target_dir}，或通过 --model / GLOSSTRACE_MODEL_DIR 指定本地目录。"
+        ) from exc
+
+    print(f"[GlossTrace] 下载完成，正在解压到 {target_dir} ...", flush=True)
+    try:
+        with zipfile.ZipFile(tmp_zip, "r") as zf:
+            zf.extractall(cache_root)
+    finally:
+        tmp_zip.unlink(missing_ok=True)
+
+    if not (target_dir / "config.json").is_file():
+        raise RuntimeError(f"解压后的目录缺少 config.json：{target_dir}")
+    return target_dir
+
+
 def resolve_model_source(
     model_path_or_id: Optional[Union[str, pathlib.Path]] = None,
     hub: str = "auto",
+    allow_download: bool = True,
 ) -> Tuple[str, bool]:
-    """Resolve local directory or auto-download from ModelScope / HuggingFace.
+    """Resolve local model dir, cached GitHub Release weights, or explicit HF/ModelScope repo ID.
     Returns (resolved_path_or_repo_id, local_files_only).
     """
     candidates: List[pathlib.Path] = []
@@ -156,16 +212,17 @@ def resolve_model_source(
         candidates.extend([
             pkg_root / "models" / "GlossTrace-V4.1-Champion-0.9B",
             pkg_root.parent / "models" / "GlossTrace-V4.1-Champion-0.9B",
+            DEFAULT_CACHE_DIR / "GlossTrace-V4.1-Champion-0.9B",
         ])
         for c in candidates:
             if c.is_dir() and (c / "config.json").is_file():
                 return str(c.resolve()), True
 
-    repo_id = str(model_path_or_id) if model_path_or_id else DEFAULT_REPO_ID
     hub_choice = (hub or os.environ.get("GLOSSTRACE_HUB", "auto")).strip().lower()
+    repo_id = str(model_path_or_id).strip() if model_path_or_id else DEFAULT_REPO_ID.strip()
 
-    # Optional ModelScope fast mirror for mainland China users
-    if hub_choice in ("modelscope", "ms"):
+    # If user explicitly passed a ModelScope / HuggingFace repo ID
+    if repo_id and hub_choice in ("modelscope", "ms"):
         try:
             from modelscope import snapshot_download
             print(f"[GlossTrace] 正在从 ModelScope 魔搭下载模型 {repo_id} ...", flush=True)
@@ -174,20 +231,18 @@ def resolve_model_source(
         except ImportError as exc:
             raise RuntimeError(
                 "已指定 ModelScope 源但未安装 modelscope，请先执行 `pip install modelscope`，"
-                "或改用 `--hub huggingface`。"
+                "或使用默认 GitHub Release (`--hub github`)。"
             ) from exc
 
-    if hub_choice == "auto":
-        try:
-            from modelscope import snapshot_download
-            print(f"[GlossTrace] 检测到 modelscope，尝试从魔搭下载 {repo_id} ...", flush=True)
-            local_dir = snapshot_download(repo_id)
-            return str(local_dir), True
-        except Exception:
-            pass
+    if repo_id and hub_choice == "huggingface":
+        return repo_id, False
 
-    # Standard HuggingFace Hub (respects HF_ENDPOINT mirror automatically)
-    return repo_id, False
+    # Default & zero-404 official path: GitHub Release v1.0.0 direct download into ~/.cache/glosstrace
+    if allow_download:
+        downloaded_dir = _download_from_github_release(DEFAULT_RELEASE_URL, DEFAULT_CACHE_DIR)
+        return str(downloaded_dir.resolve()), True
+
+    return DEFAULT_RELEASE_URL, False
 
 
 def _split_3_strips_vertical(im: Image.Image) -> List[Image.Image]:
@@ -246,9 +301,10 @@ def run_environment_doctor(model_path_or_id: Optional[str] = None) -> Dict[str, 
     except Exception:
         info["modelscope_available"] = False
 
-    resolved, is_local = resolve_model_source(model_path_or_id, hub="huggingface")
+    resolved, is_local = resolve_model_source(model_path_or_id, hub="github", allow_download=False)
     info["model_resolved"] = resolved
     info["model_found_locally"] = is_local
+    info["official_release_url"] = DEFAULT_RELEASE_URL
     return info
 
 

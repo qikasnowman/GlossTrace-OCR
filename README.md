@@ -1,16 +1,36 @@
 # 注溯 GlossTrace-OCR（0.96B 消费级端侧古籍竖排 OCR）
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/badge/Release-v1.0.0-C15B43.svg)](https://github.com/qikasnowman/GlossTrace-OCR/releases/tag/v1.0.0)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-green.svg)]()
 
-**注溯（GlossTrace-OCR）** 是一款面向古籍整理、文献校勘与数字人文研究的**轻量化、纯单模型端侧古籍竖排 OCR 引擎**（参数量 `0.96B`，BF16 权重 `1.81 GB`）：
+**注溯（GlossTrace-OCR）** 是一款面向古籍整理、文献校勘与数字人文研究的**轻量化、纯单模型端侧古籍竖排 OCR 引擎**（参数量 `0.96B`，BF16 独立权重 `1.69 GiB`）：
 
 - **消费级硬件友好**：本地加载仅需 **`1.70 GB` 显存**，整页推理峰值 **`~2.04 GB` VRAM**，4GB/6GB/8GB 笔记本显卡即可流畅运行。
-- **跨平台开箱即用**：自动适配 **Windows / Linux（NVIDIA CUDA BF16 / 老卡 FP16 自动回退）**、**macOS Apple Silicon（M1–M4 MPS 加速）** 与 **纯 CPU**；原生 PyTorch + HuggingFace `transformers` 格式，**无需安装飞桨（PaddlePaddle）**。
+- **跨平台开箱即用**：自动适配 **Windows / Linux（NVIDIA CUDA BF16 / 老卡 FP16 自动回退）**、**macOS Apple Silicon（M1–M4 MPS 加速）** 与 **纯 CPU**；原生 PyTorch + HuggingFace `transformers` 格式（`trust_remote_code=False`），**无需安装飞桨（PaddlePaddle）或 OpenMMLab/mmcv**。
 - **古籍实战鲁棒**：自动处理手机竖拍 EXIF 旋转、16 位博物馆 TIFF、CMYK/透明 PNG、暗角透印与超大密排页 3 条防截断兜底；完整保留生僻 CJK Ext-A/B 异体字与 `○` 版式符号。
-- **支持单图 / 整文件夹 / 大体积古籍 PDF**：一行命令批量识别，单次前向自带逐字置信度与 Top-3 备选字。
+- **零门槛自动下载**：首次运行 `cli.py` 自动从本仓库 [GitHub Release v1.0.0](https://github.com/qikasnowman/GlossTrace-OCR/releases/tag/v1.0.0) 拉取权重至 `~/.cache/glosstrace/`，第二次起完全离线秒开。
 
-> **预告**：配套的可视化「古籍乌丝栏与三层版面精校工作台」将于下一版本（`v1.1`）开源合入本仓库。
+> **预告**：配套的可视化「古籍乌丝栏与三层版面精校工作台 + 大体积古籍 PDF 流式校读」将于 `v1.1` 合入本仓库。
+
+---
+
+## 核心基准实测（74 页冻结同口径）
+
+| 冻结测试集（总字数） | **`GlossTrace-V4.1` (0.96B)**<br/>1.81 GB 单模型 | **`HunyuanOCR` (1B)**<br/>腾讯混元开源 | **`TongGuOCR` (5/5 完整体)**<br/>4.85 GB + 检测器 |
+| :--- | :---: | :---: | :---: |
+| **`holdout10` 杜诗精校 10 页**（2,728 字） | **2.09%**（Unihan 1.14%） | — | 3.19%（Unihan **0.99%**） |
+| **`MTH20` 大藏经 20 页**（6,154 字） | 4.06%（Unihan 3.51%） | **2.84%** | 2.97%（Unihan **2.62%**） |
+| **`test14` 杜诗夹注难页 14 页**（3,729 字） | **6.03%**（Unihan **5.42%**） | — | 7.94%（Unihan 5.44%） |
+| **`Normal26` 未见明清 26 部**（5,852 字） | **8.82%**（Unihan **7.62%**） | 11.69% | 12.15%（Unihan 9.60%） |
+
+> 注：另含 4 页 53%–100% 极端异常页的全量 30 本（`Full30`）口径：GlossTrace `18.10%` vs TongGuOCR `21.66%`（Unihan `16.90%` vs `19.22%`）。
+
+![四大核心基准哑铃图](assets/fig1_benchmarks_dumbbell.png)
+
+![跨体裁未见明清刻本单书三模型哑铃图](assets/fig2_unseen_books_dumbbell.png)
+
+![端侧部署效率帕累托前沿图](assets/fig3_pareto_efficiency.png)
 
 ---
 
@@ -34,7 +54,7 @@
 python cli.py --doctor
 ```
 
-### 3. 运行识别（首次运行自动从魔搭 / HuggingFace 拉取模型）
+### 3. 运行识别（首次运行自动从 GitHub Release v1.0.0 下载权重）
 
 ```bash
 # 识别单张古籍书影
@@ -49,32 +69,17 @@ python cli.py ancient_book.pdf --pages 1-10 --out book.txt
 # 输出简体阅览版 + 逐字置信度 JSON
 python cli.py page.jpg --simplified --format json --out page.json
 
-# 指定本地已下载的模型目录（完全离线运行）
+# 如已手动下载权重，可直接指定本地目录完全离线运行
 python cli.py page.jpg --model ./models/GlossTrace-V4.1-Champion-0.9B
 ```
 
 ---
 
-## Python 原生调用（无需自定义包装器）
+## 手动下载模型权重
 
-模型完全兼容标准 HuggingFace `transformers`（`trust_remote_code=False`），完整示例见 [examples/transformers_quickstart.py](examples/transformers_quickstart.py)：
-
-```python
-from glosstrace_ocr import GlossTraceOCR
-
-ocr = GlossTraceOCR(device="auto")  # 自动选择 CUDA -> Apple MPS -> CPU
-res = ocr.recognize("page.jpg")
-print(res["text"])
-print(res["stats"])
-```
-
----
-
-## 模型下载与国内加速
-
-- **国内推荐（ModelScope 魔搭）**：已安装 `modelscope` 时默认自动走魔搭镜像，也可显式指定 `--hub modelscope`。
-- **国际 / 镜像站（HuggingFace）**：支持 `--hub huggingface`，国内可配 `HF_ENDPOINT=https://hf-mirror.com`。
-- **模型卡与评测细节**：见 [MODEL_CARD.md](MODEL_CARD.md)。
+- **官方直链（GitHub Release v1.0.0）**：[GlossTrace-V4.1-Champion-0.9B.zip](https://github.com/qikasnowman/GlossTrace-OCR/releases/download/v1.0.0/GlossTrace-V4.1-Champion-0.9B.zip)（`1.69 GiB`）
+- 解压至 `./models/GlossTrace-V4.1-Champion-0.9B` 或 `~/.cache/glosstrace/GlossTrace-V4.1-Champion-0.9B` 即可自动识别离线加载。
+- 原生 `transformers` 15 行调用示例见 [examples/transformers_quickstart.py](examples/transformers_quickstart.py)，模型卡见 [MODEL_CARD.md](MODEL_CARD.md)。
 
 ---
 

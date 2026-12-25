@@ -7,8 +7,10 @@ import torch
 from PIL import Image, ImageOps
 from transformers import AutoModelForImageTextToText, AutoProcessor
 
-# Replace with your HuggingFace / ModelScope repo ID or local model directory
-MODEL_ID = sys.argv[2] if len(sys.argv) > 2 else "GlossTrace/GlossTrace-V4.1-Champion-0.9B"
+# Pass local model directory (downloaded automatically by cli.py into ~/.cache/glosstrace/GlossTrace-V4.1-Champion-0.9B)
+import pathlib
+DEFAULT_MODEL = str(pathlib.Path.home() / ".cache" / "glosstrace" / "GlossTrace-V4.1-Champion-0.9B")
+MODEL_ID = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_MODEL
 IMAGE_PATH = sys.argv[1] if len(sys.argv) > 1 else "sample.jpg"
 
 if torch.cuda.is_available():

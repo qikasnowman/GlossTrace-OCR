@@ -29,7 +29,7 @@ import torch
 from PIL import Image, ImageOps
 from transformers import AutoModelForImageTextToText, AutoProcessor
 
-model_id = "GlossTrace/GlossTrace-V4.1-Champion-0.9B"
+model_id = "./models/GlossTrace-V4.1-Champion-0.9B"  # 从 GitHub Release v1.0.0 下载解压后的本地目录
 device = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
 dtype = torch.bfloat16 if (device == "cuda" and torch.cuda.is_bf16_supported()) else (torch.float16 if device != "cpu" else torch.float32)
 
