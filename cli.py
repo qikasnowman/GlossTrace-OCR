@@ -82,7 +82,7 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument("input", nargs="?", help="单张书影路径、图片文件夹路径，或古籍 PDF 路径")
     parser.add_argument("--doctor", action="store_true", help="运行跨平台环境与硬件加速自检")
     parser.add_argument("--model", default=None, help="本地模型目录或 HuggingFace/ModelScope 仓库 ID")
-    parser.add_argument("--hub", default="auto", choices=["auto", "github", "modelscope", "huggingface"], help="模型自动下载源（默认直连官方 GitHub Release）")
+    parser.add_argument("--hub", default="auto", choices=["auto", "github", "modelscope", "huggingface"], help="模型自动下载源（auto：已装 modelscope 时优先魔搭国内满速，否则自动回退 GitHub Release v1.0.0）")
     parser.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"], help="推理设备（默认自动适配）")
     parser.add_argument("--pages", default="all", help="PDF 页码范围（1-based，例如 1-10 或 1,3,5）")
     parser.add_argument("--simplified", action="store_true", help="输出 OpenCC 简体阅览文本")

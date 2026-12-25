@@ -1,6 +1,7 @@
 # 注溯 GlossTrace-OCR（0.96B 消费级端侧古籍竖排 OCR）
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![ModelScope](https://img.shields.io/badge/ModelScope-%E9%AD%94%E6%90%AD%E5%9B%BD%E5%86%85%E6%BB%A1%E9%80%9F-624AFF.svg)](https://modelscope.cn/models/snowfallingQWQ/GlossTrace-V4.1-Champion-0.9B)
 [![Release](https://img.shields.io/badge/Release-v1.0.0-C15B43.svg)](https://github.com/qikasnowman/GlossTrace-OCR/releases/tag/v1.0.0)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-green.svg)]()
 
@@ -9,7 +10,7 @@
 - **消费级硬件友好**：本地加载仅需 **`1.70 GB` 显存**，整页推理峰值 **`~2.04 GB` VRAM**，4GB/6GB/8GB 笔记本显卡即可流畅运行。
 - **跨平台开箱即用**：自动适配 **Windows / Linux（NVIDIA CUDA BF16 / 老卡 FP16 自动回退）**、**macOS Apple Silicon（M1–M4 MPS 加速）** 与 **纯 CPU**；原生 PyTorch + HuggingFace `transformers` 格式（`trust_remote_code=False`），**无需安装飞桨（PaddlePaddle）或 OpenMMLab/mmcv**。
 - **古籍实战鲁棒**：自动处理手机竖拍 EXIF 旋转、16 位博物馆 TIFF、CMYK/透明 PNG、暗角透印与超大密排页 3 条防截断兜底；完整保留生僻 CJK Ext-A/B 异体字与 `○` 版式符号。
-- **零门槛自动下载**：首次运行 `cli.py` 自动从本仓库 [GitHub Release v1.0.0](https://github.com/qikasnowman/GlossTrace-OCR/releases/tag/v1.0.0) 拉取权重至 `~/.cache/glosstrace/`，第二次起完全离线秒开。
+- **双通道零门槛自动下载**：支持 **魔搭社区（ModelScope，国内免翻墙满速直下）** 与 **GitHub Release v1.0.0** 自动拉取缓存，第二次起完全离线秒开。
 
 > **预告**：配套的可视化「古籍乌丝栏与三层版面精校工作台 + 大体积古籍 PDF 流式校读」将于 `v1.1` 合入本仓库。
 
@@ -77,9 +78,17 @@ python cli.py page.jpg --model ./models/GlossTrace-V4.1-Champion-0.9B
 
 ## 手动下载模型权重
 
-- **官方 Release 页面（v1.0.0，含 5 个 360MB 分卷与 SHA256 清单，支持断点续下）**：  
+- **魔搭社区 ModelScope（推荐国内用户，免翻墙满速直下）**：  
+  https://modelscope.cn/models/snowfallingQWQ/GlossTrace-V4.1-Champion-0.9B
+  ```bash
+  pip install modelscope
+  modelscope download --model snowfallingQWQ/GlossTrace-V4.1-Champion-0.9B
+  # 或直接让 cli.py 优先走魔搭源：
+  python cli.py page.jpg --hub modelscope
+  ```
+- **GitHub Release（v1.0.0，含 5 个 360MB 分卷与 SHA256 清单，支持断点续下）**：  
   https://github.com/qikasnowman/GlossTrace-OCR/releases/tag/v1.0.0
-- 推荐直接运行 `python cli.py page.jpg`，程序会自动拉取分卷、校验 SHA256 并拼合解压至 `~/.cache/glosstrace/GlossTrace-V4.1-Champion-0.9B`。
+- 推荐直接运行 `python cli.py page.jpg`，程序在 `auto` 模式下会优先走魔搭国内源（若已安装 `modelscope`），否则自动拉取 GitHub Release 分卷、校验 SHA256 并拼合解压至 `~/.cache/glosstrace/GlossTrace-V4.1-Champion-0.9B`。
 - 如需手动合并解压：下载 `GlossTrace-V4.1-Champion-0.9B.zip.001`..`.005` 后，使用 7-Zip 打开 `.001`（或 `cat *.00* > model.zip && unzip model.zip`）解压至 `./models/GlossTrace-V4.1-Champion-0.9B` 即可完全离线加载。
 - 原生 `transformers` 15 行调用示例见 [examples/transformers_quickstart.py](examples/transformers_quickstart.py)，模型卡见 [MODEL_CARD.md](MODEL_CARD.md)。
 

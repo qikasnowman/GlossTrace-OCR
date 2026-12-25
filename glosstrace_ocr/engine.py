@@ -48,6 +48,10 @@ DEFAULT_RELEASE_BASE = os.environ.get(
     "https://github.com/qikasnowman/GlossTrace-OCR/releases/download/v1.0.0",
 )
 DEFAULT_RELEASE_URL = f"{DEFAULT_RELEASE_BASE}/release_manifest.json"
+DEFAULT_MODELSCOPE_ID = os.environ.get(
+    "GLOSSTRACE_MODELSCOPE_ID",
+    "snowfallingQWQ/GlossTrace-V4.1-Champion-0.9B",
+)
 DEFAULT_REPO_ID = os.environ.get("GLOSSTRACE_MODEL_ID", "")
 DEFAULT_CACHE_DIR = pathlib.Path(
     os.environ.get("GLOSSTRACE_CACHE_DIR", str(pathlib.Path.home() / ".cache" / "glosstrace"))
@@ -286,12 +290,13 @@ def resolve_model_source(
     hub_choice = (hub or os.environ.get("GLOSSTRACE_HUB", "auto")).strip().lower()
     repo_id = str(model_path_or_id).strip() if model_path_or_id else DEFAULT_REPO_ID.strip()
 
-    # If user explicitly passed a ModelScope / HuggingFace repo ID
-    if repo_id and hub_choice in ("modelscope", "ms"):
+    # Explicit ModelScope source (defaults to official snowfallingQWQ/GlossTrace-V4.1-Champion-0.9B)
+    if hub_choice in ("modelscope", "ms"):
+        ms_id = repo_id or DEFAULT_MODELSCOPE_ID
         try:
             from modelscope import snapshot_download
-            print(f"[GlossTrace] 正在从 ModelScope 魔搭下载模型 {repo_id} ...", flush=True)
-            local_dir = snapshot_download(repo_id)
+            print(f"[GlossTrace] 正在从 ModelScope 魔搭满速下载模型 {ms_id} ...", flush=True)
+            local_dir = snapshot_download(ms_id)
             return str(local_dir), True
         except ImportError as exc:
             raise RuntimeError(
@@ -302,12 +307,23 @@ def resolve_model_source(
     if repo_id and hub_choice == "huggingface":
         return repo_id, False
 
-    # Default & zero-404 official path: GitHub Release v1.0.0 direct download into ~/.cache/glosstrace
+    # Auto mode: prefer ModelScope (CN full-speed) when installed, then seamlessly fall back to GitHub Release v1.0.0
     if allow_download:
+        if hub_choice == "auto":
+            try:
+                from modelscope import snapshot_download
+                ms_id = repo_id or DEFAULT_MODELSCOPE_ID
+                print(f"[GlossTrace] 检测到已安装 ModelScope，优先从魔搭国内高速源拉取 {ms_id} ...", flush=True)
+                local_dir = snapshot_download(ms_id)
+                return str(local_dir), True
+            except ImportError:
+                pass
+            except Exception as exc:
+                print(f"[GlossTrace] 魔搭拉取异常（{exc}），自动回退至 GitHub Release v1.0.0 ...", flush=True)
         downloaded_dir = _download_from_github_release(DEFAULT_RELEASE_BASE, DEFAULT_CACHE_DIR)
         return str(downloaded_dir.resolve()), True
 
-    return DEFAULT_RELEASE_URL, False
+    return DEFAULT_MODELSCOPE_ID if hub_choice in ("modelscope", "ms") else DEFAULT_RELEASE_URL, False
 
 
 def _split_3_strips_vertical(im: Image.Image) -> List[Image.Image]:
