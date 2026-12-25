@@ -13,7 +13,9 @@ Compatibility & stability guarantees:
 from __future__ import annotations
 
 import gc
+import hashlib
 import io
+import json
 import math
 import os
 import pathlib
@@ -41,10 +43,11 @@ try:
 except Exception:
     _CC_T2S = None
 
-DEFAULT_RELEASE_URL = os.environ.get(
-    "GLOSSTRACE_RELEASE_URL",
-    "https://github.com/qikasnowman/GlossTrace-OCR/releases/download/v1.0.0/GlossTrace-V4.1-Champion-0.9B.zip",
+DEFAULT_RELEASE_BASE = os.environ.get(
+    "GLOSSTRACE_RELEASE_BASE",
+    "https://github.com/qikasnowman/GlossTrace-OCR/releases/download/v1.0.0",
 )
+DEFAULT_RELEASE_URL = f"{DEFAULT_RELEASE_BASE}/release_manifest.json"
 DEFAULT_REPO_ID = os.environ.get("GLOSSTRACE_MODEL_ID", "")
 DEFAULT_CACHE_DIR = pathlib.Path(
     os.environ.get("GLOSSTRACE_CACHE_DIR", str(pathlib.Path.home() / ".cache" / "glosstrace"))
@@ -146,48 +149,110 @@ def normalize_ancient_image(src: Union[str, pathlib.Path, bytes, Image.Image]) -
     return im
 
 
-def _download_from_github_release(url: str = DEFAULT_RELEASE_URL, cache_root: pathlib.Path = DEFAULT_CACHE_DIR) -> pathlib.Path:
-    """Download and extract the official GlossTrace-V4.1-Champion-0.9B zip from GitHub Releases."""
+def _download_file_with_retry(url: str, dst: pathlib.Path, expected_bytes: int = 0, expected_sha256: str = "", label: str = "") -> None:
+    """Download a single release asset with resume-skip if already verified and 3 automatic retries."""
+    if dst.is_file() and expected_bytes > 0 and dst.stat().st_size == expected_bytes:
+        if not expected_sha256:
+            return
+        h = hashlib.sha256()
+        with open(dst, "rb") as rf:
+            for blk in iter(lambda: rf.read(4 * 1024 * 1024), b""):
+                h.update(blk)
+        if h.hexdigest() == expected_sha256:
+            print(f"[GlossTrace] 已命中本地分卷缓存：{dst.name}", flush=True)
+            return
+
+    part_tmp = dst.with_suffix(dst.suffix + ".part")
+    last_err: Optional[Exception] = None
+    for attempt in range(1, 4):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "GlossTrace-OCR/1.0"})
+            with urllib.request.urlopen(req, timeout=60) as resp, open(part_tmp, "wb") as wf:
+                total = int(resp.headers.get("Content-Length", "0") or expected_bytes or 0)
+                done = 0
+                last_pct = -1
+                h = hashlib.sha256()
+                while True:
+                    chunk = resp.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    wf.write(chunk)
+                    h.update(chunk)
+                    done += len(chunk)
+                    if total > 0:
+                        pct = int(done * 100 / total)
+                        if pct >= last_pct + 20 or pct == 100:
+                            print(f"[GlossTrace] {label} 下载进度：{pct}% ({done / (1024**2):.0f}/{total / (1024**2):.0f} MB)", flush=True)
+                            last_pct = pct
+            if expected_sha256 and h.hexdigest() != expected_sha256:
+                raise RuntimeError(f"SHA256 校验不一致：{dst.name}")
+            part_tmp.replace(dst)
+            return
+        except Exception as exc:
+            last_err = exc
+            part_tmp.unlink(missing_ok=True)
+            if attempt < 3:
+                print(f"[GlossTrace] {dst.name} 下载中断，正在第 {attempt + 1} 次重试...", flush=True)
+                time.sleep(2.0)
+    raise RuntimeError(f"下载失败 ({url})：{last_err}")
+
+
+def _download_from_github_release(base_url: str = DEFAULT_RELEASE_BASE, cache_root: pathlib.Path = DEFAULT_CACHE_DIR) -> pathlib.Path:
+    """Download, verify SHA256, reassemble, and extract GlossTrace-V4.1-Champion-0.9B from GitHub Release v1.0.0."""
     target_dir = cache_root / "GlossTrace-V4.1-Champion-0.9B"
     if (target_dir / "config.json").is_file() and (target_dir / "model.safetensors").is_file():
         return target_dir
 
     cache_root.mkdir(parents=True, exist_ok=True)
-    tmp_zip = cache_root / "GlossTrace-V4.1-Champion-0.9B.zip.part"
-    print(f"[GlossTrace] 正在从 GitHub Release 下载模型权重（~1.70 GiB）：\n  {url}", flush=True)
-    req = urllib.request.Request(url, headers={"User-Agent": "GlossTrace-OCR/1.0"})
+    parts_dir = cache_root / "_release_parts"
+    parts_dir.mkdir(parents=True, exist_ok=True)
+
+    man_url = f"{base_url.rstrip('/')}/release_manifest.json"
+    print(f"[GlossTrace] 正在获取官方 GitHub Release v1.0.0 权重清单：\n  {man_url}", flush=True)
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp, open(tmp_zip, "wb") as f:
-            total = int(resp.headers.get("Content-Length", "0") or "0")
-            done = 0
-            last_pct = -1
-            while True:
-                chunk = resp.read(1024 * 1024)
-                if not chunk:
-                    break
-                f.write(chunk)
-                done += len(chunk)
-                if total > 0:
-                    pct = int(done * 100 / total)
-                    if pct >= last_pct + 5 or pct == 100:
-                        print(f"[GlossTrace] 下载进度：{pct}% ({done / (1024**2):.0f}/{total / (1024**2):.0f} MB)", flush=True)
-                        last_pct = pct
+        req = urllib.request.Request(man_url, headers={"User-Agent": "GlossTrace-OCR/1.0"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            manifest = json.loads(resp.read().decode("utf-8"))
     except Exception as exc:
-        tmp_zip.unlink(missing_ok=True)
         raise RuntimeError(
-            f"从 GitHub Release 下载模型失败：{exc}\n"
-            f"请手动下载 {url} 并解压至 {target_dir}，或通过 --model / GLOSSTRACE_MODEL_DIR 指定本地目录。"
+            f"无法连接 GitHub Release ({man_url})：{exc}\n"
+            f"可通过 --model 或环境变量 GLOSSTRACE_MODEL_DIR 指定本地权重目录。"
         ) from exc
 
-    print(f"[GlossTrace] 下载完成，正在解压到 {target_dir} ...", flush=True)
+    parts = manifest.get("parts") or []
+    if not parts:
+        raise RuntimeError("release_manifest.json 分卷列表为空")
+
+    part_paths: List[pathlib.Path] = []
+    for idx, pinfo in enumerate(parts, 1):
+        pname = pinfo["name"]
+        purl = f"{base_url.rstrip('/')}/{pname}"
+        pdst = parts_dir / pname
+        _download_file_with_retry(
+            purl,
+            pdst,
+            expected_bytes=int(pinfo.get("bytes", 0)),
+            expected_sha256=str(pinfo.get("sha256", "")),
+            label=f"分卷 [{idx}/{len(parts)}] {pname}",
+        )
+        part_paths.append(pdst)
+
+    merged_zip = cache_root / "GlossTrace-V4.1-Champion-0.9B.zip.merged"
+    print("[GlossTrace] 分卷校验通过，正在流式拼合与解压模型权重...", flush=True)
     try:
-        with zipfile.ZipFile(tmp_zip, "r") as zf:
+        with open(merged_zip, "wb") as out_f:
+            for pp in part_paths:
+                with open(pp, "rb") as in_f:
+                    shutil.copyfileobj(in_f, out_f, length=8 * 1024 * 1024)
+        with zipfile.ZipFile(merged_zip, "r") as zf:
             zf.extractall(cache_root)
     finally:
-        tmp_zip.unlink(missing_ok=True)
+        merged_zip.unlink(missing_ok=True)
+        shutil.rmtree(parts_dir, ignore_errors=True)
 
     if not (target_dir / "config.json").is_file():
         raise RuntimeError(f"解压后的目录缺少 config.json：{target_dir}")
+    print(f"[GlossTrace] 模型已就绪：{target_dir}", flush=True)
     return target_dir
 
 
@@ -239,7 +304,7 @@ def resolve_model_source(
 
     # Default & zero-404 official path: GitHub Release v1.0.0 direct download into ~/.cache/glosstrace
     if allow_download:
-        downloaded_dir = _download_from_github_release(DEFAULT_RELEASE_URL, DEFAULT_CACHE_DIR)
+        downloaded_dir = _download_from_github_release(DEFAULT_RELEASE_BASE, DEFAULT_CACHE_DIR)
         return str(downloaded_dir.resolve()), True
 
     return DEFAULT_RELEASE_URL, False
