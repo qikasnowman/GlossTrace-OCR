@@ -86,10 +86,10 @@ python cli.py page.jpg --model ./models/GlossTrace-V4.1-Champion-0.9B
   # 或直接让 cli.py 优先走魔搭源：
   python cli.py page.jpg --hub modelscope
   ```
-- **GitHub Release（v1.0.0，含 5 个 360MB 分卷与 SHA256 清单，支持断点续下）**：  
+- **GitHub Release（v1.0.0，含分卷权重与 SHA256 清单，支持断点续下）**：  
   https://github.com/qikasnowman/GlossTrace-OCR/releases/tag/v1.0.0
 - 推荐直接运行 `python cli.py page.jpg`，程序在 `auto` 模式下会优先走魔搭国内源（若已安装 `modelscope`），否则自动拉取 GitHub Release 分卷、校验 SHA256 并拼合解压至 `~/.cache/glosstrace/GlossTrace-V4.1-Champion-0.9B`。
-- 如需手动合并解压：下载 `GlossTrace-V4.1-Champion-0.9B.zip.001`..`.005` 后，使用 7-Zip 打开 `.001`（或 `cat *.00* > model.zip && unzip model.zip`）解压至 `./models/GlossTrace-V4.1-Champion-0.9B` 即可完全离线加载。
+- 如需手动合并解压：从 Release 页面下载全部分卷后，使用 7-Zip 打开 `.001`（或 `cat GlossTrace-V4.1-Champion-0.9B.zip.* > model.zip && unzip model.zip`）解压至 `./models/GlossTrace-V4.1-Champion-0.9B` 即可完全离线加载。
 - 原生 `transformers` 15 行调用示例见 [examples/transformers_quickstart.py](examples/transformers_quickstart.py)，模型卡见 [MODEL_CARD.md](MODEL_CARD.md)。
 
 ---

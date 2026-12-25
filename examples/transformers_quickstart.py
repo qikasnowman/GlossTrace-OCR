@@ -7,10 +7,12 @@ import torch
 from PIL import Image, ImageOps
 from transformers import AutoModelForImageTextToText, AutoProcessor
 
-# Pass local model directory (downloaded automatically by cli.py into ~/.cache/glosstrace/GlossTrace-V4.1-Champion-0.9B)
-import pathlib
-DEFAULT_MODEL = str(pathlib.Path.home() / ".cache" / "glosstrace" / "GlossTrace-V4.1-Champion-0.9B")
-MODEL_ID = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_MODEL
+# Auto-download from ModelScope if no local path is passed on CLI
+if len(sys.argv) > 2:
+    MODEL_ID = sys.argv[2]
+else:
+    from modelscope import snapshot_download
+    MODEL_ID = snapshot_download("snowfallingQWQ/GlossTrace-V4.1-Champion-0.9B")
 IMAGE_PATH = sys.argv[1] if len(sys.argv) > 1 else "sample.jpg"
 
 if torch.cuda.is_available():
