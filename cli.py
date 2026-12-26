@@ -43,6 +43,10 @@ def _parse_page_range(spec: str, total: int) -> List[int]:
     return sorted(out)
 
 
+class _NoPagesSelected(ValueError):
+    """The requested page range contains no pages in this PDF."""
+
+
 def _iter_pdf_pages(pdf_path: pathlib.Path, pages_spec: str, dpi: int = 180) -> List[Tuple[str, object]]:
     try:
         import pypdfium2 as pdfium
@@ -55,6 +59,8 @@ def _iter_pdf_pages(pdf_path: pathlib.Path, pages_spec: str, dpi: int = 180) -> 
     try:
         total = len(doc)
         indices = _parse_page_range(pages_spec, total)
+        if not indices:
+            raise _NoPagesSelected(f"--pages {pages_spec!r} 未选中任何页面（共 {total} 页）")
         rendered = []
         for idx in indices:
             page = doc[idx]
@@ -105,11 +111,6 @@ def main(argv: List[str] | None = None) -> int:
         print(f"[错误] 找不到输入路径：{inp}", file=sys.stderr)
         return 2
 
-    engine = GlossTraceOCR(model_path_or_id=args.model, device=args.device, hub=args.hub)
-    print(f"[GlossTrace] 设备：{engine.device_label}，正在加载模型...", file=sys.stderr, flush=True)
-    engine.ensure_loaded()
-    print(f"[GlossTrace] 模型就绪（{engine.load_sec}s，加载显存 {engine.load_vram_gb} GB）", file=sys.stderr, flush=True)
-
     tasks: List[Tuple[str, object]] = []
     if inp.is_dir():
         files = sorted(p for p in inp.iterdir() if p.is_file() and p.suffix.lower() in IMG_EXTS)
@@ -118,9 +119,18 @@ def main(argv: List[str] | None = None) -> int:
             return 2
         tasks = [(p.name, p) for p in files]
     elif inp.suffix.lower() == ".pdf":
-        tasks = _iter_pdf_pages(inp, args.pages)
+        try:
+            tasks = _iter_pdf_pages(inp, args.pages)
+        except _NoPagesSelected as exc:
+            print(f"[错误] {exc}", file=sys.stderr)
+            return 2
     else:
         tasks = [(inp.name, inp)]
+
+    engine = GlossTraceOCR(model_path_or_id=args.model, device=args.device, hub=args.hub)
+    print(f"[GlossTrace] 设备：{engine.device_label}，正在加载模型...", file=sys.stderr, flush=True)
+    engine.ensure_loaded()
+    print(f"[GlossTrace] 模型就绪（{engine.load_sec}s，加载显存 {engine.load_vram_gb} GB）", file=sys.stderr, flush=True)
 
     results = []
     for idx, (label, item) in enumerate(tasks, 1):
