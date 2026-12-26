@@ -97,6 +97,30 @@ python cli.py page.jpg --model ./models/GlossTrace-V4.1-Champion-0.9B
 
 ---
 
+## 进阶：Linux 高吞吐批量推理（可选 `vLLM`）
+
+默认 `cli.py` 使用原生 `transformers`（支持 Windows / macOS / Linux，2 GB 显存即可运行），**不需要安装 `vLLM`**。  
+如果你有 **Linux + NVIDIA 显卡**，且需要离线批量处理成百上千页古籍，可以**不改任何权重**直接切换至 `vLLM` 批量推理：
+
+| 方案 | 适用环境 | 依赖文件 | 74 页实测速度 | 适用场景 |
+| :--- | :--- | :--- | :---: | :--- |
+| **默认：`transformers`** | Win / Mac / Linux | `requirements.txt` | `230.79 s`（`0.32 页/秒`） | 日常单页 / 笔记本精校 / 逐字置信度 |
+| **进阶：`vLLM`（可选）** | Linux + NVIDIA CUDA | `requirements-vllm.txt` | **`7.11 s`（`10.41 页/秒`，提速 `32.46×`）** | 图书馆 / 实验室大批量离线 OCR |
+
+> **独立复测结果**（`Linux · NVIDIA RTX 6000D (85 GB) · vLLM 0.36.0 · BF16`，冻结 74 页 / 19,357 字）：  
+> 总错字 **`1,765` vs `1,765`（净差 `0` 错，`0.00 pp` 零退化）**，两边均 **74/74 正常 EOS**，`61/74` 页逐字完全一致。  
+> 感谢社区贡献者 `@chaosconst`（[Issue #1](https://github.com/qikasnowman/GlossTrace-OCR/issues/1)）率先验证并分享了 `vLLM` 离线批处理思路与参考参数（L40S 实测 `9.8–9.9 页/秒`）。
+
+![transformers 与 vLLM 离线批量速度基准对比](assets/fig4_vllm_speed_benchmark.png)
+
+```bash
+# 仅在 Linux + NVIDIA CUDA 环境按需安装，完全不影响默认依赖
+pip install -r requirements-vllm.txt
+python examples/vllm_batch.py ./book_scans/ --model ./models/GlossTrace-V4.1-Champion-0.9B --out batch.jsonl
+```
+
+---
+
 ## 致谢与协议
 
 - 本模型基于开源的 **PaddleOCR-VL**（Apache-2.0）进行古籍竖排专项微调与权重融合。

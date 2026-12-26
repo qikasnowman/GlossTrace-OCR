@@ -1,0 +1,3 @@
+# Optional high-throughput offline batching dependencies (Linux + NVIDIA CUDA only).
+# Default CLI/API (`cli.py`) uses native `transformers` from requirements.txt and does NOT require vLLM.
+vllm>=0.36
