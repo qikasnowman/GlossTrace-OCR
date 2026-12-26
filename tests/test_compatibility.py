@@ -9,6 +9,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import unittest
 from unittest import mock
 
 import numpy as np
@@ -20,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 
 from glosstrace_ocr.engine import (
     GlossTraceOCR,
+    _get_peak_vram_gb,
     detect_best_device,
     normalize_ancient_image,
     run_environment_doctor,
@@ -103,6 +105,62 @@ def test_ancient_image_format_torture():
     print("[PASS] Ancient-book image torture (EXIF / 16-bit TIFF / RGBA / CMYK / 1-bit / corrupt)")
 
 
+class TestMPSMemoryStats(unittest.TestCase):
+    """Offline MPS memory-stat tests: no real model, GPU, or network access."""
+
+    def _recognize_peak_vram(self, fake_mps):
+        ocr = GlossTraceOCR(device="cpu")
+        ocr.device_str = "mps"
+        ocr.model = mock.Mock()
+        inference = {
+            "text": "寒",
+            "chars": [{"ch": "寒", "conf": 0.9, "alts": []}],
+            "eos": True,
+            "native_lines": [],
+        }
+        with mock.patch.object(torch, "mps", fake_mps, create=True), \
+             mock.patch.object(ocr, "_infer_one", return_value=inference):
+            return ocr.recognize(Image.new("RGB", (8, 8)))["stats"]["peak_vram_gb"]
+
+    def test_mps_prefers_driver_allocated_memory(self):
+        fake_mps = mock.Mock()
+        fake_mps.driver_allocated_memory.return_value = 2 * 1024**3
+        fake_mps.current_allocated_memory.return_value = 1024**3
+        self.assertEqual(self._recognize_peak_vram(fake_mps), 2.0)
+        fake_mps.current_allocated_memory.assert_not_called()
+
+    def test_mps_falls_back_when_driver_api_missing(self):
+        fake_mps = mock.Mock(spec=["current_allocated_memory"])
+        fake_mps.current_allocated_memory.return_value = 1536 * 1024**2
+        self.assertEqual(self._recognize_peak_vram(fake_mps), 1.5)
+
+    def test_mps_falls_back_when_driver_api_raises(self):
+        fake_mps = mock.Mock()
+        fake_mps.driver_allocated_memory.side_effect = RuntimeError("old PyTorch")
+        fake_mps.current_allocated_memory.return_value = 1536 * 1024**2
+        self.assertEqual(self._recognize_peak_vram(fake_mps), 1.5)
+
+    def test_mps_handles_missing_memory_api(self):
+        self.assertEqual(self._recognize_peak_vram(mock.Mock(spec=[])), 0.0)
+
+    def test_mps_handles_broken_memory_api(self):
+        fake_mps = mock.Mock()
+        fake_mps.driver_allocated_memory.side_effect = RuntimeError("unsupported")
+        fake_mps.current_allocated_memory.side_effect = RuntimeError("unsupported")
+        self.assertEqual(self._recognize_peak_vram(fake_mps), 0.0)
+
+    def test_cpu_and_cuda_paths_unchanged(self):
+        fake_mps = mock.Mock()
+        with mock.patch.object(torch, "mps", fake_mps, create=True), \
+             mock.patch.object(torch.cuda, "max_memory_allocated", return_value=3 * 1024**3) as cuda_memory:
+            self.assertEqual(_get_peak_vram_gb("cpu"), 0.0)
+            cuda_memory.assert_not_called()
+            self.assertEqual(_get_peak_vram_gb("cuda"), 3.0)
+            cuda_memory.assert_called_once_with()
+        fake_mps.driver_allocated_memory.assert_not_called()
+        fake_mps.current_allocated_memory.assert_not_called()
+
+
 def test_real_inference_and_cli():
     """Run real local GPU inference + CLI --doctor + CLI single image + CLI PDF."""
     doc = run_environment_doctor()
@@ -146,6 +204,15 @@ def test_real_inference_and_cli():
             txt = out_txt.read_text(encoding="utf-8")
             assert f"=== {pdf_path.name}#p1 ===" in txt and f"=== {pdf_path.name}#p2 ===" in txt
             print(f"[PASS] CLI multi-page PDF batch (--pages 1-2, {len(txt)} chars exported)")
+
+
+def load_tests(loader, tests, pattern):
+    """Keep unittest discovery offline; real-model E2E remains explicit in __main__."""
+    suite = unittest.TestSuite()
+    for test in (test_device_adaptation_matrix, test_ancient_image_format_torture):
+        suite.addTest(unittest.FunctionTestCase(test))
+    suite.addTests(loader.loadTestsFromTestCase(TestMPSMemoryStats))
+    return suite
 
 
 if __name__ == "__main__":

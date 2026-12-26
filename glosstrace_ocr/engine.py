@@ -107,6 +107,22 @@ def detect_best_device(preferred: str = "auto") -> Tuple[str, torch.dtype, str]:
     return "cpu", torch.float32, f"CPU ({platform.processor() or platform.machine()}, FP32)"
 
 
+def _get_peak_vram_gb(device_str: str) -> float:
+    """Return allocated VRAM in GiB without breaking older PyTorch/MPS APIs."""
+    if device_str == "cuda":
+        return round(torch.cuda.max_memory_allocated() / (1024**3), 3)
+    if device_str == "mps":
+        mps = getattr(torch, "mps", None)
+        for attr in ("driver_allocated_memory", "current_allocated_memory"):
+            try:
+                get_memory = getattr(mps, attr, None)
+                if callable(get_memory):
+                    return round(get_memory() / (1024**3), 3)
+            except Exception:
+                continue
+    return 0.0
+
+
 def normalize_ancient_image(src: Union[str, pathlib.Path, bytes, Image.Image]) -> Image.Image:
     """Safely open & normalize any ancient-book scan (EXIF portrait, 16-bit TIFF, CMYK, RGBA, 1-bit) to RGB."""
     if isinstance(src, Image.Image):
@@ -643,11 +659,7 @@ class GlossTraceOCR:
                 rescued = True
 
             elapsed = round(time.time() - t0, 2)
-            peak_vram = (
-                round(torch.cuda.max_memory_allocated() / (1024**3), 3)
-                if self.device_str == "cuda"
-                else 0.0
-            )
+            peak_vram = _get_peak_vram_gb(self.device_str)
 
         chars = res["chars"]
         cjk_chars = [c for c in chars if _is_cjk_char(c["ch"])]

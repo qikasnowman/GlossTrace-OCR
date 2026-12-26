@@ -5,9 +5,51 @@ echo "============================================================"
 echo "  注溯 GlossTrace-OCR · macOS / Linux 一键环境安装脚本"
 echo "============================================================"
 
-if [ ! -d ".venv" ]; then
-  echo "[1/3] 正在创建 Python 虚拟环境 .venv ..."
-  python3 -m venv .venv
+python_is_supported() {
+  "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1
+}
+
+if [ -x ".venv/bin/python" ]; then
+  if ! python_is_supported ".venv/bin/python"; then
+    echo "[错误] 现有 .venv 的 Python 版本低于 3.10，请移走/删除旧 .venv 后重试。" >&2
+    exit 1
+  fi
+  echo "[1/3] 检测到可用 Python 虚拟环境 .venv，复用..."
+else
+  if [ -e ".venv" ]; then
+    echo "[错误] 现有 .venv 缺少可用的 bin/python，请移走/删除后重试。" >&2
+    exit 1
+  fi
+
+  PYTHON_BIN="${PYTHON_BIN:-}"
+  if [ -n "$PYTHON_BIN" ]; then
+    if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
+      echo "[错误] PYTHON_BIN 指定的 Python 不存在或不可执行：$PYTHON_BIN" >&2
+      exit 1
+    fi
+    if ! python_is_supported "$PYTHON_BIN"; then
+      echo "[错误] PYTHON_BIN 指定的 Python 版本低于 3.10：$PYTHON_BIN" >&2
+      exit 1
+    fi
+  else
+    for candidate in python3.13 python3.12 python3.11 python3.10 python3; do
+      if command -v "$candidate" >/dev/null 2>&1 && python_is_supported "$candidate"; then
+        PYTHON_BIN="$candidate"
+        break
+      fi
+    done
+  fi
+
+  if [ -z "$PYTHON_BIN" ]; then
+    echo "[错误] 未找到 Python >= 3.10。macOS 自带的 Python 3.9.6 不受支持。" >&2
+    echo "       请使用 Homebrew 安装 Python 3.12：brew install python@3.12" >&2
+    echo "       或安装 uv（brew install uv）后执行：uv python install 3.12" >&2
+    echo "       也可通过 PYTHON_BIN=/path/to/python3.12 指定解释器。" >&2
+    exit 1
+  fi
+
+  echo "[1/3] 正在使用 $PYTHON_BIN 创建 Python 虚拟环境 .venv ..."
+  "$PYTHON_BIN" -m venv .venv
 fi
 
 echo "[2/3] 正在根据本机平台安装 PyTorch 与核心依赖..."
