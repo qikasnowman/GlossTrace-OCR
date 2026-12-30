@@ -229,6 +229,7 @@ def main(argv: List[str] | None = None) -> int:
                             item,
                             grounding_lora=args.grounding_lora,
                             simplified=args.simplified,
+                            return_char_details=not args.no_char_details,
                         )
                     else:
                         res = engine.recognize(

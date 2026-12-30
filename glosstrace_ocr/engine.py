@@ -664,7 +664,7 @@ class GlossTraceOCR:
         self.ensure_loaded()
         from .grounding import resolve_grounding_lora
 
-        lora_dir = resolve_grounding_lora(grounding_lora)
+        lora_dir = resolve_grounding_lora(grounding_lora, hub=self.hub)
         with self._lock:
             if self._peft_loaded and self._grounding_lora_dir == lora_dir:
                 return lora_dir
@@ -687,8 +687,12 @@ class GlossTraceOCR:
         grounding_lora: Optional[Union[str, pathlib.Path]] = None,
         simplified: bool = False,
         max_new_tokens: int = 3072,
+        return_char_details: bool = True,
+        topk: int = 3,
+        suspect_ratio: float = 0.05,
+        conf_floor: float = 0.72,
     ) -> Dict[str, Any]:
-        """Single-pass v2.0 native 1:1 `<|LOC_k|>` line-box + text recognition (zero external YOLO)."""
+        """Single-pass v2.0 native 1:1 `<|LOC_k|>` line-box + text recognition (with optional per-char confidence)."""
         from .grounding import parse_loc_lines
 
         lora_dir = self.ensure_grounding_loaded(grounding_lora)
@@ -727,13 +731,17 @@ class GlossTraceOCR:
                     max_new_tokens=max_new_tokens,
                     do_sample=False,
                     use_cache=True,
+                    return_dict_in_generate=True,
+                    output_scores=return_char_details,
                 )
 
-            seq = gen[0, cut:].tolist()
-            eos_id = self.proc.tokenizer.eos_token_id
+            seq_t = gen.sequences[0, cut:]
+            seq = seq_t.tolist()
+            tok = self.proc.tokenizer
+            eos_id = tok.eos_token_id
             eos = bool(len(seq) > 0 and int(seq[-1]) == eos_id)
-            raw_txt = self.proc.tokenizer.decode(seq, skip_special_tokens=False)
-            eos_s = self.proc.tokenizer.eos_token or ""
+            raw_txt = tok.decode(seq, skip_special_tokens=False)
+            eos_s = tok.eos_token or ""
             if eos_s and raw_txt.endswith(eos_s):
                 raw_txt = raw_txt[:-len(eos_s)]
 
@@ -744,6 +752,106 @@ class GlossTraceOCR:
                     ln["text"] = to_simplified(ln["text"])
             diplomatic = "".join(ln.get("diplomatic_text", ln["text"]) for ln in lines)
             text_out = to_simplified(diplomatic) if simplified else diplomatic
+
+            chars: List[Dict[str, Any]] = []
+            avg_conf = 0.0
+            suspect_count = 0
+            if return_char_details and getattr(gen, "scores", None):
+                scores = gen.scores
+                valid_ids: List[int] = []
+                for tid in seq:
+                    if int(tid) == eos_id:
+                        break
+                    valid_ids.append(int(tid))
+
+                buf_ids: List[int] = []
+                buf_steps: List[int] = []
+
+                def flush_bbox_buf(force: bool = False):
+                    nonlocal buf_ids, buf_steps
+                    if not buf_ids:
+                        return
+                    decoded = tok.decode(buf_ids, skip_special_tokens=True)
+                    if ("\ufffd" in decoded) and not force:
+                        return
+                    piece_clean = clean_display_text(decoded.replace("\ufffd", ""))
+                    if piece_clean:
+                        joint_prob = 1.0
+                        worst_step = buf_steps[0]
+                        worst_p = 2.0
+                        for s_i, t_i in zip(buf_steps, buf_ids):
+                            logits = scores[s_i][0].float()
+                            probs = torch.softmax(logits, dim=-1)
+                            p_here = float(probs[t_i].item())
+                            joint_prob *= p_here
+                            if p_here < worst_p:
+                                worst_p = p_here
+                                worst_step = s_i
+
+                        alts: List[Dict[str, Any]] = []
+                        if len(buf_ids) == 1:
+                            probs = torch.softmax(scores[worst_step][0].float(), dim=-1)
+                            top_p, top_i = torch.topk(probs, k=min(topk + 6, probs.shape[-1]))
+                            for p_val, i_val in zip(top_p.tolist(), top_i.tolist()):
+                                if i_val == eos_id:
+                                    continue
+                                alt_raw = tok.decode([i_val], skip_special_tokens=True)
+                                if "\ufffd" in alt_raw:
+                                    continue
+                                alt_txt = clean_display_text(alt_raw)
+                                if not alt_txt or len(alt_txt) > 3:
+                                    continue
+                                if not any(a["ch"] == alt_txt for a in alts):
+                                    alts.append({"ch": alt_txt, "prob": round(p_val, 4)})
+                                if len(alts) >= topk:
+                                    break
+                        else:
+                            prefix_ids = buf_ids[:-1]
+                            probs = torch.softmax(scores[buf_steps[-1]][0].float(), dim=-1)
+                            top_p, top_i = torch.topk(probs, k=min(topk + 8, probs.shape[-1]))
+                            prefix_prob = joint_prob / max(1e-9, float(probs[buf_ids[-1]].item()))
+                            for p_val, i_val in zip(top_p.tolist(), top_i.tolist()):
+                                if i_val == eos_id:
+                                    continue
+                                cand_raw = tok.decode(prefix_ids + [i_val], skip_special_tokens=True)
+                                if "\ufffd" in cand_raw:
+                                    continue
+                                alt_txt = clean_display_text(cand_raw)
+                                if not alt_txt or len(alt_txt) > 3:
+                                    continue
+                                if not any(a["ch"] == alt_txt for a in alts):
+                                    alts.append({"ch": alt_txt, "prob": round(min(1.0, prefix_prob * p_val), 4)})
+                                if len(alts) >= topk:
+                                    break
+
+                        for ch in piece_clean:
+                            c_alts = alts if alts else [{"ch": ch, "prob": round(joint_prob, 4)}]
+                            chars.append({"ch": ch, "conf": round(joint_prob, 4), "alts": c_alts})
+                    buf_ids = []
+                    buf_steps = []
+
+                special_ids = set(getattr(tok, "all_special_ids", []) or [])
+                for step_idx, tid in enumerate(valid_ids):
+                    if tid in special_ids:
+                        flush_bbox_buf(force=True)
+                        continue
+                    buf_ids.append(tid)
+                    buf_steps.append(step_idx)
+                    flush_bbox_buf(force=False)
+                flush_bbox_buf(force=True)
+
+                cjk_chars = [c for c in chars if _is_cjk_char(c["ch"])]
+                if cjk_chars:
+                    sorted_confs = sorted(c["conf"] for c in cjk_chars)
+                    k_idx = max(0, min(len(cjk_chars) - 1, int(math.ceil(len(cjk_chars) * suspect_ratio)) - 1))
+                    eff_thr = min(0.95, max(conf_floor, sorted_confs[k_idx]))
+                    for idx, c in enumerate(chars):
+                        c["idx"] = idx
+                        is_han = _is_cjk_char(c["ch"])
+                        c["is_cjk"] = is_han
+                        c["suspect"] = bool(is_han and c["conf"] <= eff_thr and c["conf"] < 0.96)
+                    avg_conf = round(sum(c["conf"] for c in cjk_chars) / len(cjk_chars), 4)
+                    suspect_count = sum(1 for c in chars if c["suspect"])
 
             elapsed = round(time.time() - t0, 2)
             peak_vram = _get_peak_vram_gb(self.device_str)
@@ -756,6 +864,8 @@ class GlossTraceOCR:
             "stats": {
                 "char_count": len(diplomatic),
                 "line_count": len(lines),
+                "avg_conf": avg_conf,
+                "suspect_count": suspect_count,
                 "eos": eos,
                 "rescued_non_eos": False,
                 "oom_retried": False,
@@ -768,4 +878,6 @@ class GlossTraceOCR:
         }
         if simplified:
             out["simplified_text"] = text_out
+        if return_char_details:
+            out["chars"] = chars
         return out

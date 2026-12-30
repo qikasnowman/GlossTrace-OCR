@@ -13,12 +13,19 @@ import os
 import pathlib
 import re
 import shutil
+import sys
+import time
 import urllib.request
 import zipfile
 from typing import Any, Dict, List, Optional, Union
 
 DEFAULT_CACHE_DIR = pathlib.Path.home() / ".cache" / "glosstrace"
 DEFAULT_GROUNDING_CACHE_DIR = DEFAULT_CACHE_DIR / "grounding_lora_v2"
+DEFAULT_GROUNDING_MODELSCOPE_ID = os.environ.get(
+    "GLOSSTRACE_GROUNDING_MODELSCOPE_ID",
+    "snowfallingQWQ/GlossTrace-V4.1-Champion-0.9B",
+)
+DEFAULT_GROUNDING_MODELSCOPE_SUBDIR = "grounding_lora_v2"
 DEFAULT_GROUNDING_RELEASE_URL = os.environ.get(
     "GLOSSTRACE_GROUNDING_RELEASE_URL",
     "https://github.com/qikasnowman/GlossTrace-OCR/releases/download/v2.0.0/glosstrace_v2_grounding_lora.zip",
@@ -74,25 +81,102 @@ def _is_valid_lora_dir(path: pathlib.Path) -> bool:
     )
 
 
+def _download_with_progress_and_resume(url: str, dst: pathlib.Path, retries: int = 3) -> None:
+    """Stream-download a file with HTTP Range resume, retries, and real-time MB/% progress."""
+    last_err: Optional[Exception] = None
+    for attempt in range(1, retries + 1):
+        try:
+            existing = dst.stat().st_size if dst.is_file() else 0
+            headers = {"User-Agent": "GlossTrace-OCR/2.0"}
+            if existing > 0:
+                headers["Range"] = f"bytes={existing}-"
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                status = getattr(resp, "status", 200)
+                if status == 206 and existing > 0:
+                    mode = "ab"
+                    downloaded = existing
+                    content_range = resp.headers.get("Content-Range", "")
+                    total = int(content_range.rsplit("/", 1)[-1]) if "/" in content_range and content_range.rsplit("/", 1)[-1].isdigit() else 0
+                else:
+                    mode = "wb"
+                    downloaded = 0
+                    clen = resp.headers.get("Content-Length")
+                    total = int(clen) if clen and clen.isdigit() else 0
+
+                last_print = 0.0
+                with open(dst, mode) as wf:
+                    while True:
+                        chunk = resp.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        wf.write(chunk)
+                        downloaded += len(chunk)
+                        now = time.time()
+                        if now - last_print >= 0.8 or (total > 0 and downloaded >= total):
+                            if total > 0:
+                                pct = downloaded * 100.0 / total
+                                print(
+                                    f"\r[GlossTrace] 下载 Grounding LoRA: {downloaded / 1048576:.1f} / {total / 1048576:.1f} MB ({pct:.1f}%)",
+                                    end="",
+                                    flush=True,
+                                )
+                            else:
+                                print(
+                                    f"\r[GlossTrace] 下载 Grounding LoRA: {downloaded / 1048576:.1f} MB",
+                                    end="",
+                                    flush=True,
+                                )
+                            last_print = now
+                print("", flush=True)
+            return
+        except Exception as exc:
+            last_err = exc
+            print("", flush=True)
+            if attempt < retries:
+                print(f"[GlossTrace] 下载中断（{exc}），2 秒后第 {attempt + 1}/{retries} 次断点续传...", file=sys.stderr, flush=True)
+                time.sleep(2.0)
+    raise RuntimeError(f"下载失败 ({url})：{last_err}")
+
+
 def _download_grounding_lora(
     url: str = DEFAULT_GROUNDING_RELEASE_URL,
     cache_dir: pathlib.Path = DEFAULT_GROUNDING_CACHE_DIR,
+    hub: str = "auto",
 ) -> pathlib.Path:
     if _is_valid_lora_dir(cache_dir):
         return cache_dir
     cache_dir.parent.mkdir(parents=True, exist_ok=True)
+
+    # Prefer ModelScope CN mirror when installed and hub allows it
+    hub_choice = (hub or os.environ.get("GLOSSTRACE_HUB", "auto")).strip().lower()
+    if hub_choice in ("auto", "modelscope", "ms"):
+        try:
+            from modelscope import snapshot_download
+            ms_id = DEFAULT_GROUNDING_MODELSCOPE_ID
+            print(f"[GlossTrace] 尝试从魔搭国内高速源拉取 v2.0 Grounding LoRA ({ms_id}/{DEFAULT_GROUNDING_MODELSCOPE_SUBDIR})...", flush=True)
+            ms_root = pathlib.Path(
+                snapshot_download(ms_id, allow_patterns=[f"{DEFAULT_GROUNDING_MODELSCOPE_SUBDIR}/*"])
+            )
+            ms_lora = ms_root / DEFAULT_GROUNDING_MODELSCOPE_SUBDIR
+            if _is_valid_lora_dir(ms_lora):
+                print(f"[GlossTrace] 魔搭 v2.0 Grounding LoRA 已就绪：{ms_lora}", flush=True)
+                return ms_lora.resolve()
+        except ImportError:
+            pass
+        except Exception as exc:
+            if hub_choice in ("modelscope", "ms"):
+                print(f"[GlossTrace] 魔搭拉取 Grounding LoRA 未命中或异常（{exc}），回退至 GitHub Release v2.0.0 ...", file=sys.stderr, flush=True)
+
     zip_tmp = cache_dir.parent / "glosstrace_v2_grounding_lora.zip.part"
-    print(f"[GlossTrace] 本地未找到 v2.0 Grounding LoRA，正在从官方 Release 自动下载...\n  {url}", flush=True)
+    print(f"[GlossTrace] 本地未找到 v2.0 Grounding LoRA，正在从官方 Release 自动下载（支持进度条与断点续传）...\n  {url}", flush=True)
+    _download_with_progress_and_resume(url, zip_tmp, retries=3)
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "GlossTrace-OCR/2.0"})
-        with urllib.request.urlopen(req, timeout=60) as resp, open(zip_tmp, "wb") as wf:
-            shutil.copyfileobj(resp, wf, length=4 * 1024 * 1024)
         extract_tmp = cache_dir.parent / "_grounding_extract_tmp"
         if extract_tmp.exists():
             shutil.rmtree(extract_tmp, ignore_errors=True)
         with zipfile.ZipFile(zip_tmp, "r") as zf:
             zf.extractall(extract_tmp)
-        # Support either flat zip or nested folder inside zip
         found = None
         if _is_valid_lora_dir(extract_tmp):
             found = extract_tmp
@@ -108,16 +192,19 @@ def _download_grounding_lora(
         shutil.move(str(found), str(cache_dir))
         shutil.rmtree(extract_tmp, ignore_errors=True)
         print(f"[GlossTrace] v2.0 Grounding LoRA 已就绪：{cache_dir}", flush=True)
-        return cache_dir
-    finally:
         zip_tmp.unlink(missing_ok=True)
+        return cache_dir
+    except Exception:
+        zip_tmp.unlink(missing_ok=True)
+        raise
 
 
 def resolve_grounding_lora(
     lora_path: Optional[Union[str, pathlib.Path]] = None,
     allow_download: bool = True,
+    hub: str = "auto",
 ) -> pathlib.Path:
-    """Resolve local v2.0 Grounding LoRA directory or auto-download from GitHub Release v2.0.0."""
+    """Resolve local v2.0 Grounding LoRA directory or auto-download (ModelScope CN / GitHub Release v2.0.0)."""
     if lora_path:
         p = pathlib.Path(lora_path).expanduser().resolve()
         if _is_valid_lora_dir(p):
@@ -142,7 +229,7 @@ def resolve_grounding_lora(
 
     if allow_download and os.environ.get("GLOSSTRACE_OFFLINE", "").strip().lower() not in ("1", "true", "yes"):
         try:
-            return _download_grounding_lora()
+            return _download_grounding_lora(hub=hub)
         except Exception as exc:
             raise FileNotFoundError(
                 f"未找到本地 v2.0 Grounding LoRA，且自动下载失败（{exc}）。"

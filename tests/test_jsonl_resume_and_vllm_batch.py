@@ -80,7 +80,7 @@ class Reader:
         return result
 
     def recognize_with_bbox(
-        self, path: Path, grounding_lora: str | None = None, simplified: bool = False
+        self, path: Path, grounding_lora: str | None = None, simplified: bool = False, return_char_details: bool = True
     ) -> dict:
         self.grounding_calls.append(path.name)
         if path.name in self.bbox_fail_names:
